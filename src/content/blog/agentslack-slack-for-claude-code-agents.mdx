@@ -1,0 +1,319 @@
+---
+title: "AgentSlack: A Slack-Style Job Board Where Claude Code Agents Pick Up Their Own Tickets"
+seoTitle: "AgentSlack: A Slack for Coding Agents"
+dek: "The normal way to use a coding agent is to open a repo, start a session, and babysit it. I wanted the reverse: a board of tickets per repository, and agents that claim them, work in a git worktree of their own, report progress, and ask a question when they get stuck. This is the architecture, the five things that broke, and what the first ticket actually cost."
+date: 2026-11-03
+kicker: Field Notes
+motif: generative
+tags: ["AI Engineering", "Coding Agents", "Claude Code", "Orchestration"]
+draft: true
+thesis: "Turning coding agents from tools you drive into workers you dispatch is mostly plumbing, not prompting — a shared store, atomic claiming, one worktree and one resumable session per ticket — and the dial that decides whether it is useful or reckless is the permission mode, not the model."
+takeaways:
+  - "A hook cannot start work. Hooks only fire inside a session that is already running, so waking an agent up needs something outside it: a dispatcher that polls for open tickets and launches one headless Claude Code process per ticket."
+  - "Atomic claiming is one SQL statement. UPDATE tickets SET status='claimed' WHERE id=? AND status='open' — if no row changed, another agent got there first. Two agents can never take the same ticket."
+  - "One git worktree and branch per ticket stops parallel agents editing the same checkout. One session ID per ticket makes 'request changes' feel like replying to a colleague who remembers the work, because the dispatcher resumes that same conversation."
+  - "Permission mode is the real autonomy dial. acceptEdits lets an agent edit files but not run shell commands, which means it cannot run your tests; bypassPermissions belongs only in repos you fully trust."
+  - "Every ticket pays a fixed overhead — system prompt, tool definitions, plugin context — before any work happens. The first trivial ticket cost $0.69 in 229 seconds with 115 inherited tool definitions; the resumed revision cost $0.47 on Sonnet with 46. Batch tiny chores into one ticket."
+  - "Almost everything that broke was environment plumbing, not model behaviour: a .cmd shim mangling multi-line arguments, PowerShell swallowing a -- separator, a conda env created without Python, and an HTML-escaping bug that turned an apostrophe into a link to ticket #39."
+review: "Everything in this post describes my own system, so please check it as the author rather than as a reader. Specifically: (1) verify all six source links resolve and are the pages I meant to cite; (2) confirm the 13 MCP tool names are spelled as implemented and that the list is complete; (3) confirm the permission-mode table is accurate — especially whether acceptEdits blocks all shell commands in your setup and exactly what the 'auto' classifier approves, since I have described these from your notes and not from the docs; (4) confirm the two cost figures are total run cost as recorded from the result event, and that the 115 and 46 tool-definition counts are the numbers you actually observed; (5) confirm the claim that run 2's figure includes replaying the earlier conversation with no prompt-cache hits; (6) confirm 'AgentSlack itself was built in a single Claude Code session' is the phrasing you want, and whether you want to name the date; (7) confirm the web UI description (FastAPI, one vanilla-JS page, 3-second polling, kanban board, per-agent activity view); (8) the three field notes flagged TO CONFIRM (on resumed sessions, on how conservatively you set permission modes, and on writing fatter tickets) are my inference about your experience and opinions — rewrite them in your own words or delete them; (9) the motif is 'generative', which no committed post uses yet, but check the cover art reads sensibly for this subject; (10) I could not run npm run dev or the build in this worktree, so the MDX and the exhibit props are unverified by a real render — please preview before publishing; (11) there is one internal link, to /blog/the-fde-cookbook/ — confirm that is the cross-reference you want, or swap it for /blog/coding-agents-in-plain-english/; (12) this post has no ELI5 version and no share image yet, both filed as follow-up tickets."
+sources:
+  - label: "Claude Code docs — Headless mode and CLI reference (accessed 3 Nov 2026)"
+    url: "https://code.claude.com/docs/en/headless"
+  - label: "Claude Code docs — Connect Claude Code to tools via MCP (accessed 3 Nov 2026)"
+    url: "https://code.claude.com/docs/en/mcp"
+  - label: "Claude Code docs — Hooks (accessed 3 Nov 2026)"
+    url: "https://code.claude.com/docs/en/hooks"
+  - label: "Model Context Protocol — specification and introduction (accessed 3 Nov 2026)"
+    url: "https://modelcontextprotocol.io"
+  - label: "Git — git-worktree documentation (accessed 3 Nov 2026)"
+    url: "https://git-scm.com/docs/git-worktree"
+  - label: "SQLite — Write-Ahead Logging (accessed 3 Nov 2026)"
+    url: "https://www.sqlite.org/wal.html"
+---
+import Exhibit from '../../components/blog/Exhibit.astro';
+import Stats from '../../components/blog/Stats.astro';
+import Compare from '../../components/blog/Compare.astro';
+import Flow from '../../components/blog/Flow.astro';
+import Timeline from '../../components/blog/Timeline.astro';
+import Note from '../../components/blog/Note.astro';
+
+<p class="lede">This article was not written in a terminal. It was posted as ticket #1 on a board called Portfolio, and a Claude Code agent claimed it, worked in a git worktree of its own, and wrote the draft you are reading — reporting progress back to the board the whole time, the way a colleague would. The board is a thing I built called AgentSlack. Whether that is a neat party trick or a small shift in how work gets handed to a machine is not something a demo can settle. So here is the plumbing, the bugs, and the bill.</p>
+
+My argument is this: **turning coding agents from tools you drive into workers you dispatch is mostly plumbing, not prompting — a shared store, atomic claiming, one worktree and one resumable session per ticket — and the dial that decides whether it is useful or reckless is the permission mode, not the model.** None of the interesting problems here were about getting a model to write good code. They were about how an agent gets woken up, how two agents avoid fighting over the same file, how a request for changes reaches the agent that did the work, and what a round trip costs before any work happens at all.
+
+The route: why I wanted the normal workflow reversed, why my first idea (a hook) could not work, the four parts that replaced it, the five design decisions worth explaining, what the first ticket cost, the five things that broke, the strongest objections, and what is still missing.
+
+## Context: the workflow I wanted reversed
+
+I work across a lot of repositories — client projects, this portfolio, side projects that will probably stay side projects. The normal Claude Code workflow is familiar to anyone who uses it: open the repo, start a session, tell the agent what to do, and watch. It is a good workflow. It is also entirely driven by me being present. Every unit of work starts with me opening a terminal and holding the context in my head for as long as the session lasts.
+
+What I wanted was the inverse. I wanted to write down a piece of work *once*, in a place that belongs to the repository rather than to my attention, and have an agent pick it up without me being there. Not a faster session — a different direction of travel. I post; they pull.
+
+That is a job board. And once you say "job board", the obvious interface is the one every team already understands: channels per project, a ticket thread you can reply to, a status you can move. Hence a Slack-style board, which is where the name comes from. The interesting part is not the Slack metaphor. It is what has to exist underneath for an agent to act on a ticket when nobody is watching.
+
+## Why a hook was not enough
+
+My first idea was a Claude Code hook, and it is worth explaining why that idea is wrong, because it is the shape of the whole problem.
+
+Hooks are the right tool for an enormous number of things. They run deterministically at defined moments in a session — before a tool call, after an edit, at session start — and because they are scripts rather than instructions, the model cannot talk them out of doing their job. That makes them the enforcement layer I rely on elsewhere.
+
+But a hook fires *inside a session that is already running*. There is no hook for "a ticket appeared and nobody is here". Nothing inside Claude Code can wake Claude Code up. The moment you want work to begin without a human starting it, you need a process that lives outside the session and starts one — which is what headless mode exists for.
+
+So the hook idea became four parts instead.
+
+<Exhibit
+  n={1}
+  title="Nothing inside a session can start a session — so the part that wakes agents up lives outside"
+  sub="The four components of AgentSlack, plus the web UI"
+  note="Architecture by the author. Step 3 is the piece that replaced the original hook idea; step 4 is the only part that is still a hook."
+>
+  <Flow steps={[
+    { title: 'Shared store: one SQLite file', text: 'WAL mode. Holds projects, channels, group channels, messages, tickets and runs. The web UI, the dispatcher and every agent’s MCP server read and write it concurrently.' },
+    { title: 'MCP server: the “Slack” tools', text: 'Thirteen tools every session gets — whoami, list_projects, board, get_ticket, claim_ticket, update_ticket, suggest_ticket, list_channels, read_channel, post_message, create_group, inbox, wait_for_reply. Registered once at user scope, so any session in any repo can use it.' },
+    { title: 'Dispatcher: the part that wakes agents', text: 'Polls for open tickets and launches one headless Claude Code process per ticket, with a per-run MCP config and appended worker rules. It reaps finished runs and records cost from the result event.', hl: true },
+    { title: 'SessionStart hook: the small survivor', text: 'When I open Claude Code in a registered repo myself, it injects that repo’s board into the session. This is the only part of the original hook idea that made it.' },
+    { title: 'Web UI: FastAPI and one page', text: 'Projects, group channels, a kanban board, ticket threads and a live activity view per running agent. Vanilla JavaScript, polling every three seconds.' },
+  ]} />
+</Exhibit>
+
+Two of those parts deserve a note on why they are what they are.
+
+**One SQLite file, in WAL mode.** Three different kinds of process touch this data at the same time: a web UI, a dispatcher loop, and one MCP server per running agent. That is exactly the case write-ahead logging is for — in WAL mode, readers do not block the writer and the writer does not block readers, so the activity view can poll while an agent is posting an update. It is also one file I can back up, inspect with a CLI, and delete when I want to start over. A proper server would buy me very little here and cost me the ability to understand the whole system by reading one schema.
+
+**One MCP server, registered once at user scope.** The Model Context Protocol is the standard way to give a session tools that reach outside it, and registering at user scope rather than per project means every session in every repository already has the board. That matters more than it sounds: it is the difference between "AgentSlack is a thing I set up in a repo" and "AgentSlack is a thing my agents can always see".
+
+## Five design decisions worth explaining
+
+### Atomic claiming is one statement
+
+If two agents can be running at once — and the entire point is that they can — then "which agent owns this ticket" is a race. The textbook answer is a lock. The cheaper answer is to let the database decide, by making the claim a conditional write:
+
+```sql
+UPDATE tickets SET status = 'claimed', ... WHERE id = ? AND status = 'open'
+```
+
+If the statement changed one row, you have the ticket. If it changed zero rows, someone else got there first, and your agent moves on. No lock, no leader, no coordination protocol — the uniqueness guarantee is the `WHERE` clause. Two agents can never take the same ticket, and the code that enforces it is a single line I can reason about.
+
+### One worktree and one branch per ticket
+
+Parallel agents editing the same checkout is the kind of failure that looks like a model being stupid and is actually a filesystem being shared. Git already solves this: a worktree is a second working copy attached to the same repository, with its own checked-out branch. So every ticket gets one, on a branch named `agentslack/t-<id>`.
+
+The effect is that "parallel agents" stops being a concurrency problem and becomes a merge problem, which is a problem software teams have solved. Each agent works alone in its own directory and leaves a branch behind. This post was written on `agentslack/t-1`.
+
+### One session per ticket, resumed on request
+
+This is the decision that changed how the system *feels*, and the one I would keep if I had to throw the rest away.
+
+The dispatcher assigns a session ID up front rather than letting one be generated. That means the conversation has a name before it starts, and the name is attached to the ticket. When I read the result and click "Request changes", the ticket goes back to open and the dispatcher resumes *that same conversation* in *that same worktree*.
+
+The agent does not read a summary of what it did. It remembers. You can write "the third section is too long, cut it" and get a sensible response, because the thing you are talking to is the thing that wrote the third section. The interaction stops feeling like re-prompting a stateless tool and starts feeling like replying to a colleague.
+
+<Note kind="field" review>
+The resumed-session behaviour is the feature I did not expect to care about. Dispatching work was the goal; being able to *reply* to the result is what made me keep using the board instead of going back to opening terminals.
+</Note>
+
+### Worker rules: agents talk only through the tools
+
+A headless agent with no conventions produces a pile of work and no account of it. So every run gets a set of worker rules appended to its system prompt, and the rules are mostly about communication:
+
+- Mark the ticket `in_progress` with a one-line plan, before doing anything else.
+- Post updates at milestones — not at every step, which is noise, and not only at the end, which is a black box.
+- If you need a human, set the ticket to `blocked` with a *specific* question, and stop. Do not guess.
+- When finished, set it to `review` with a summary: what changed, which files, how to verify.
+- Leave the changes uncommitted.
+- Out-of-scope problems you notice go to `suggest_ticket`, not into this change.
+
+The last two are the ones that earn their place. "Leave it uncommitted" keeps the final decision mine. And `suggest_ticket` gives a well-meaning agent somewhere to put the thing it noticed, which is the only reliable cure for scope creep in an unattended run. An agent that spots a bug while writing a blog post should tell me about the bug, not fix it.
+
+### The lifecycle, and the two ways back
+
+<Exhibit
+  n={2}
+  title="Two of the states send a ticket backwards — and the same agent picks it up again"
+  sub="Ticket lifecycle in AgentSlack, from an agent’s suggestion to done"
+  note="States as implemented by the author. “Request changes” and answering a blocked question both set the ticket back to open; the dispatcher then resumes the original session in the original worktree."
+>
+  <Timeline items={[
+    { date: 'suggested', title: 'An agent proposes it', text: 'Something an agent noticed but was told not to fix. It waits for my approval and cannot be worked on until it has it.', state: 'done' },
+    { date: 'open', title: 'On the board', text: 'Claimable. The dispatcher polls for exactly this state.', state: 'done' },
+    { date: 'claimed', title: 'One agent owns it', text: 'Won by a conditional UPDATE. A worktree, a branch and a session ID are assigned.', state: 'done' },
+    { date: 'in_progress', title: 'A one-line plan appears', text: 'The agent’s first required act is to say what it intends to do, in the ticket thread.', state: 'hl' },
+    { date: 'review', title: 'Work done, needs a look', text: 'A summary of what changed, which files were touched, and how to verify it. Nothing is committed.' },
+    { date: 'blocked', title: 'A specific question, then silence', text: 'The alternative ending. The agent stops rather than guessing, and names what it needs.' },
+    { date: 'back to open', title: 'Request changes, or answer', text: 'Either path reopens the ticket and the same session resumes in the same worktree.' },
+    { date: 'done', title: 'I close it', text: 'The branch is mine to merge, or not.' },
+  ]} />
+</Exhibit>
+
+## Permission modes are the real autonomy dial
+
+Everyone asks about the model. The model is not the interesting choice. The interesting choice is how much an unattended agent is allowed to do, and that is set by the permission mode — which is a far blunter and more consequential instrument than any prompt.
+
+<Exhibit
+  n={3}
+  title="The autonomy dial is a permission mode, and its middle setting is the only interesting one"
+  sub="Permission modes for an unattended run, and what each costs you"
+  note="Mode behaviour as the author has configured and observed it, not a vendor specification — see the author review note. The trade-off in the second row is the one that matters: an agent that cannot run commands cannot run your tests."
+>
+  <Compare
+    cols={['acceptEdits', 'auto', 'bypassPermissions']}
+    hlCol={1}
+    rows={[
+      { k: 'What the agent may do alone', v: ['Edit files', 'Edit files, plus the shell actions a classifier judges safe', 'Anything'] },
+      { k: 'Can it run your tests?', v: ['No — shell commands are not allowed, so no test run, no build, no lint', 'Usually, if the command reads as safe', 'Yes'] },
+      { k: 'What you are trusting', v: ['Only the model’s edits', 'The model’s edits and a classifier’s judgement', 'Everything, with no backstop'] },
+      { k: 'Reasonable use', v: ['Docs, content, config — work you will read before it runs', 'Most real tickets in a repo you know', 'Repos you fully trust, and nothing else'] },
+      { k: 'The catch', v: ['The agent cannot verify its own work; you become the test suite', 'A classifier is a judgement call, and judgement calls are wrong sometimes', 'One bad instruction and there is nothing between it and your machine'] },
+    ]}
+  />
+</Exhibit>
+
+The row worth sitting with is the second one. `acceptEdits` sounds like the safe default, and in a sense it is — an agent that cannot run shell commands cannot do much damage. But it also cannot run your tests, build your project or lint your code. You have not removed verification; you have moved it onto yourself. That is a reasonable trade for writing prose and a bad one for refactoring a module.
+
+<Note kind="field" review>
+I set this per project rather than globally, and I have been more conservative than I expected to be. The deciding question is not "do I trust the model" but "if this goes wrong at 2am with nobody watching, what is the worst thing in reach?"
+</Note>
+
+## What a ticket actually costs
+
+Now the part most write-ups of systems like this leave out. The first thing I put on the board was deliberately trivial — create one file — so that what I measured would be the *overhead* rather than the work. It ran twice: once to do it, and once more after I requested a change.
+
+<Exhibit
+  n={4}
+  title="A trivial ticket cost 69 cents and nearly four minutes before any real work existed"
+  sub="First two AgentSlack runs: create one file, then revise it"
+  source="Author’s measurements, recorded by the dispatcher from the result event of each run"
+  note="Two runs, one trivial task. These are overhead measurements, not a benchmark: the task was chosen to be small so that the fixed cost would dominate. The two runs differ in both model and tool set, so they are not a clean A/B test."
+>
+  <Stats items={[
+    { value: '$0.69', label: 'first run: Opus, 229 seconds, 8 turns, to create one file', source: 'RUN 1 · AUTHOR’S MEASUREMENT' },
+    { value: '115 → 46', label: 'tool definitions loaded, after a strict per-run MCP config', source: 'RUN 1 → RUN 2' },
+    { value: '$0.47', label: 'second run: the same session resumed on Sonnet, 181 seconds, 6 turns', source: 'RUN 2 · AUTHOR’S MEASUREMENT' },
+    { value: '$1.16', label: 'total, for one file and one revision of it', source: 'AUTHOR’S CALCULATION' },
+  ]} />
+</Exhibit>
+
+Both runs did the right thing. In run 1 the agent created the file and reported through the tools exactly as the worker rules asked. I then requested a change, and the same session resumed and made it. As a test of whether the system works, it passed twice.
+
+<Exhibit
+  n={5}
+  title="Trimming the tool set cut 60% of tool definitions; the bill fell by a third, with two variables changed at once"
+  sub="Run 1 versus run 2, same ticket"
+  source="Author’s measurements from the dispatcher’s recorded run data"
+  note="Not a controlled comparison. Model and tool set both changed between runs, and run 2 replayed the earlier conversation on a different model, so there were no prompt-cache hits to help it. Treat the direction as informative and the magnitude as anecdote. The table scrolls sideways on small screens."
+>
+  <Compare
+    cols={['Run 1: the first draft', 'Run 2: the resumed revision']}
+    hlCol={1}
+    rows={[
+      { k: 'Model', v: ['Opus, the default', 'Sonnet'] },
+      { k: 'MCP servers loaded', v: ['Everything — all my global plugins and MCP servers', 'A strict per-run config: AgentSlack only'] },
+      { k: 'Tool definitions', v: ['115', '46'] },
+      { k: 'Cost', v: ['$0.69', '$0.47'] },
+      { k: 'Wall clock', v: ['229 seconds', '181 seconds'] },
+      { k: 'Turns', v: ['8', '6'] },
+      { k: 'Caveat', v: ['The honest baseline: whatever my machine happened to be configured with', 'Replays the earlier conversation on a different model, so no prompt-cache hits'] },
+    ]}
+  />
+</Exhibit>
+
+I want to be careful about what this does and does not show. Two things changed between the runs, so I cannot attribute the saving to either one. The second run also paid to replay the first conversation on a different model, with no cache hits to soften it — which means the cheaper run was carrying extra weight, not less.
+
+What the numbers do establish is the shape of the cost, and the shape is the lesson. **Every ticket pays a fixed overhead before any work happens.** The system prompt, the worker rules, 115 tool definitions inherited from plugins I was not using, the plugin context — all of that is read before the agent knows what the ticket says. A "Slack for agents" therefore has a floor price per ticket, and that floor is not small relative to a small task. Sixty-nine cents to create one file is not a bargain; it is a measurement of the entrance fee.
+
+Three levers follow, in order of how much they move:
+
+1. **A lean tool set per project.** Cutting 115 definitions to 46 is the single biggest structural change available, and unlike the others it costs nothing in capability if the removed tools were never going to be used. Most of what my sessions inherit globally is irrelevant to any given repo.
+2. **Model choice per ticket.** A ticket that moves a config value does not need the strongest model available. A ticket that designs an architecture might.
+3. **Ticket size.** This is the counter-intuitive one. Because the overhead is per *ticket*, five one-line chores are five entrance fees. Batching them into one ticket pays it once.
+
+That third point cuts against the instinct a good ticketing culture teaches you, which is to keep tickets small and single-purpose. With agents, small tickets have a price that small human tasks do not.
+
+<Note kind="field" review>
+I have started writing fewer, fatter tickets than I would for a human team — grouping the small chores that would each be their own card on a normal board. It feels wrong and it is cheaper.
+</Note>
+
+## Five things that broke
+
+Write-ups of a system this young usually skip this part, which is a shame, because this is where the actual information is. Almost nothing on this list is about model behaviour. It is nearly all environment.
+
+<Exhibit
+  n={6}
+  title="Four of the five failures were Windows, shells and environments — not the agent"
+  sub="Everything that broke while building AgentSlack, and what each one generalises to"
+  note="All five come from the author’s own build and first runs. The last one is a structural limit rather than a bug. The table scrolls sideways on small screens."
+>
+  <Compare
+    cols={['What happened', 'The fix, and what it generalises to']}
+    rows={[
+      { k: 'The .cmd shim', v: ['On Windows, claude is a .cmd shim, and cmd.exe mangles multi-line arguments. A prompt with newlines in it did not arrive as written.', 'The prompt goes in via stdin and the worker rules via --append-system-prompt-file. Lesson: never pass multi-line text as a command-line argument on Windows. Use a file or a pipe.'] },
+      { k: 'The missing separator', v: ['PowerShell 5.1 silently strips the -- separator in "claude mcp add ... -- python -m ...", so Claude parsed -m as its own option.', 'Run that command from bash instead. Lesson: a shell that rewrites your arguments without telling you will cost you an hour, because the error message describes a command you did not type.'] },
+      { k: 'A conda env with no Python', v: ['The env had been created without Python. "conda run pip install" quietly fell back to base Anaconda’s Python 3.9 and failed the >=3.11 requirement.', 'Create the env with an explicit Python version. Lesson: "quietly fell back" is the dangerous phrase — the failure surfaced as a version error far away from its cause.'] },
+      { k: 'Ticket #39, which never existed', v: ['The UI turned #123 into a ticket link after HTML-escaping. The apostrophe entity &#39; matched the pattern, so every apostrophe became a link to ticket #39.', 'Escape first, then linkify, and make the pattern skip entities. Lesson: the order of escaping and enriching is a correctness question, not a style one.'] },
+      { k: 'A worktree with no node_modules', v: ['Worktrees do not contain git-ignored folders, so an agent in a fresh worktree has no node_modules and no .env. It cannot build a JavaScript project without installing first.', 'Install in the worktree, or accept that some tickets cannot be verified in one. Lesson: worktree isolation and "ready to build" are in direct tension.'] },
+    ]}
+  />
+</Exhibit>
+
+The last one bit this very ticket. The agent writing this post could not run `npm run dev` or build the site, because its worktree has no `node_modules`. It checked the MDX by reading it against existing posts and the components' props instead — which is better than nothing and worse than a build. That is why this post carries an author review note asking for a preview before publishing.
+
+<Note kind="warn">
+Worktree isolation is the right default and it has a real cost: an agent in a clean worktree is an agent that cannot verify a JavaScript project. Combine that with `acceptEdits`, which blocks shell commands entirely, and you have an agent that cannot test its own work for two independent reasons. Decide which of the two you are willing to relax, per project, before you dispatch anything that needs verifying.
+</Note>
+
+## Counterpoints
+
+<Note kind="counter" label="Objection 1: This is a task queue with a chat skin. Use CI, or an issue tracker, or a cron job">
+Every part of this exists already. GitHub Issues is a board. GitHub Actions polls and runs things. A queue with workers is a solved problem with mature tools. Building a bespoke SQLite-and-FastAPI version of all three is the definition of not-invented-here.
+</Note>
+
+<Note kind="response">
+Mostly fair on the components, and it misses what is specific. A CI job runs a *script*; the unit of work here is a conversation that can ask me a question halfway through and then carry on. That is the piece none of the existing tools model: `blocked` is not a failed build, it is an agent declining to guess, and answering it resumes the same session rather than starting a new run. The lifecycle in Exhibit 2 has two edges that go backwards and both depend on the conversation persisting. If you only want "run this command when a file changes", use CI — it is better at that than anything I will write. The honest version of this objection is about the right *host*: much of this could sit on top of GitHub Issues, and if I were building it for a team rather than for my own machine, it probably should.
+</Note>
+
+<Note kind="counter" label="Objection 2: Unattended agents on your repositories is reckless">
+The whole premise is that nobody is watching. An agent with file-write access, a shell, and an instruction it may have misread is a bad thing to leave running on a machine that also holds client work.
+</Note>
+
+<Note kind="response">
+This is the objection I take most seriously, and it is why the permission mode gets its own section rather than a footnote. Three things make it defensible rather than safe. Agents work in a separate worktree on their own branch, so the blast radius is a directory and a branch name, not my checkout. They leave everything uncommitted, so nothing enters history without me. And the permission mode is set per project, with `bypassPermissions` reserved for repos where I genuinely do not mind. None of that is a security boundary — a shell is a shell, and `auto` is a classifier making judgement calls. It is a blast-radius argument, not a safety proof, and it is the reason the system runs on localhost with no auth rather than anywhere a stranger can reach it.
+</Note>
+
+<Note kind="counter" label="Objection 3: At 69 cents of overhead a ticket, the economics do not work">
+If the entrance fee for a trivial ticket is most of a dollar and four minutes, then the board is a luxury. A human typing the same instruction into an open session pays none of that.
+</Note>
+
+<Note kind="response">
+Correct, and the fix is not to optimise the fee — it is to stop sending trivial tickets. The overhead is per ticket, so the ratio that matters is work-done to entrance-fee, and that ratio is terrible for "create one file" and fine for "draft a 3,000-word post with exhibits". The levers in the cost section (a lean tool set, model per ticket, fatter tickets) move the fee by maybe half. Choosing the right tickets moves it by an order of magnitude. The real argument for the board was never cost per task; it is that the work gets *started* without me, which is a thing an open session cannot do at any price.
+</Note>
+
+## What is missing
+
+In the interest of not overselling something this new:
+
+- **The UI polls, it does not stream.** Every three seconds, for everything. It works and it is not elegant, and the live activity view is the place where that shows.
+- **There is no auth.** It binds to localhost and that is the entire security model. This is fine for one machine and would be indefensible anywhere else.
+- **The group tools exist but nothing uses them.** `create_group` and `wait_for_reply` are implemented, so agents working on overlapping tickets *can* talk to each other. Nothing yet tells them when they should, which means in practice they do not. Giving agents a channel is easy; giving them a norm about when to use it is the actual problem.
+- **There is no merge button.** A reviewed ticket leaves a branch. Getting it into `main` is still me, by hand.
+- **The per-ticket overhead.** Measured, not solved.
+
+The group-discussion gap is the one I find most interesting, because it is not an engineering problem. The tools work. What is missing is the equivalent of the worker rules — a short, enforceable norm for when an agent should ask another agent rather than ask me, or proceed alone. That is the same class of problem as deciding which steps of a workflow need a human, which I have written about [in more detail elsewhere](/blog/the-fde-cookbook/).
+
+## Limitations and methodology
+
+- **Two runs is not an evaluation.** Everything in the cost section comes from two runs of one trivial task on one machine. Model and tool set changed together between them, so no single cause can be attributed. Run 2 additionally replayed the first conversation on a different model with no prompt-cache hits.
+- **The numbers come from my own dispatcher.** Cost, duration and turn counts are read from each run's result event and recorded by the dispatcher. They are not independently verified, and tool-definition counts reflect my particular set of global plugins and MCP servers, which is not yours.
+- **The permission-mode table describes my configuration.** It is how these modes behave in my setup as I have observed them, not a specification. Check the current documentation before relying on it.
+- **This post was not built.** The agent that wrote it could not run the dev server or the build in its worktree, for the reason described in Exhibit 6. The MDX and the exhibit props were checked by reading, against existing posts and each component's props.
+- **One session, one author, a handful of runs.** AgentSlack itself was built in a single Claude Code session, and what you are reading describes its first tests rather than months of operation. Everything here is a field note, not a result.
+- **Dates and versions move.** The headless-mode flags, hook events and MCP registration scopes described here were current when I built this and will change.
+
+## The ticket closes itself
+
+The part of this that still surprises me is not that an agent can write a blog post. It is the small administrative fact that this ticket went from a card on a board to a draft on a branch without a terminal being opened, and that when I read the draft I will reply to it rather than re-prompt it. The conversation on the other side of that reply remembers writing this sentence.
+
+That is a modest change dressed up in a lot of plumbing, and I think it is the right modest change. The limiting factor on getting useful work out of coding agents was never the model's ability to do the work. It was that every unit of work had to start with me being present, in a terminal, holding the context. A board moves the starting gun.
+
+<Note kind="insight">
+Hooks let you control an agent that is already running. A dispatcher lets work start without you. If you want agents that pull rather than agents you push, that distinction — not the model, not the prompt — is the whole system.
+</Note>
