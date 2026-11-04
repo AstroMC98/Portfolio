@@ -1,0 +1,144 @@
+---
+dek: "The usual way to use an AI that writes code is to open a project and sit with it while it works; I built a job board instead, where you write a task down once, an agent picks it up on its own, works in its own copy of the project and reports back — and the thing nobody mentions is that every job has an entrance fee before any work happens."
+takeaways:
+  - "Normally you drive the AI: you open the project, give it instructions and watch. On a job board you post the work once and an agent picks it up while you are elsewhere."
+  - "Nothing inside a conversation can start a conversation. Waking an agent up needs a separate little program that stays awake and watches the board — that was the whole problem to solve."
+  - "Starting any job costs something before any work begins. The first deliberately trivial one cost about 69 cents and four minutes, so it pays to group small chores into one job."
+---
+import Exhibit from '../../components/blog/Exhibit.astro';
+import Stats from '../../components/blog/Stats.astro';
+import Compare from '../../components/blog/Compare.astro';
+import Flow from '../../components/blog/Flow.astro';
+import Note from '../../components/blog/Note.astro';
+
+<p class="lede">Think about how a minicab office works. You do not stand in the street explaining your journey to a driver and then ride along giving directions the whole way. You phone the office, the job goes on the board, and whichever driver is free takes it. For that to work, somebody at the office has to be awake to hand the jobs out. The usual way of working with an AI that writes code is the standing-in-the-street version: you are in the car for every journey.</p>
+
+This article is the plain-English version of a longer piece about a thing I built called AgentSlack. It is a board of jobs, one set per project, and AI coding agents take jobs off it and do them without me sitting there. Think of a noticeboard in a workshop, with somebody standing next to it handing the cards out.
+
+The argument, in one line: **getting agents to pull work off a board instead of waiting to be driven is almost all plumbing, not clever instructions — and the setting that decides whether it is useful or reckless is how much you let an unwatched agent do, not which AI model you pick.**
+
+## Jargon decoder
+
+Nearly every hard part of this has a technical name, and the names make it sound more mysterious than it is. Here are the ones you need.
+
+<Compare
+  cols={["In plain words"]}
+  rows={[
+    { k: "Session", v: ["One continuous conversation with the AI, with its own memory of everything said and done in it"] },
+    { k: "Hook", v: ["A small script the AI runs automatically at fixed moments during a session, such as just before it edits a file. It only fires while a session is already going"] },
+    { k: "Headless mode", v: ["Running the AI with nobody watching and nobody typing: a program starts it, hands it the job and collects the result"] },
+    { k: "Dispatcher", v: ["A small program that stays awake, watches the board for new jobs and starts an agent for each one. The person at the minicab office"] },
+    { k: "MCP server", v: ["A plug-in that gives the AI tools reaching outside the conversation — here, the tools for reading the board and posting updates on a job"] },
+    { k: "Branch", v: ["A named, separate line of work on a project, so unfinished changes stay out of the main version until someone decides to accept them"] },
+    { k: "Git worktree", v: ["A second, complete copy of the project folder, attached to the same project history, so two workers can get on at once without editing the same files"] },
+    { k: "Permission mode", v: ["The dial for how much an agent may do by itself: only edit files, or also run commands on your machine"] },
+    { k: "Tool definitions", v: ["The written-out list of every tool the agent could use. It is read — and paid for — at the start of a job, before the agent knows what the job says"] },
+  ]}
+/>
+
+## Idea 1: you post the work, and they pull it
+
+The ordinary way to use a coding agent is to open the project, start a conversation, say what you want and watch. It works well. It also means every piece of work starts with you being present and holding the whole thing in your head for as long as the conversation lasts.
+
+I wanted the opposite direction of travel. Write the work down *once*, in a place that belongs to the project rather than to my attention, and let an agent pick it up when I am not there. That is a job board. And once you say "job board", the obvious shape for it is the one every workplace already knows: a channel per project, a thread on each job you can reply to, and a status you can drag along.
+
+<Exhibit
+  n={1}
+  title="The difference is not speed — it is who starts the work"
+  sub="Driving a coding agent yourself versus posting the job on a board"
+  note="The author’s own comparison of the two ways of working, not a product comparison. The table scrolls sideways on small screens."
+>
+  <Compare
+    cols={["The usual way", "A job board"]}
+    hlCol={1}
+    rows={[
+      { k: "Who starts the work", v: ["You, by opening the project and typing", "A program that watches the board and starts an agent"] },
+      { k: "Where the work is written down", v: ["In the conversation, which ends when you close it", "On the board, which belongs to the project"] },
+      { k: "What you do while it runs", v: ["Watch, and answer questions as they come", "Something else. Updates appear on the job’s thread"] },
+      { k: "When you want changes", v: ["Explain it again to a fresh conversation", "Reply on the thread. The same conversation wakes up and remembers the work"] },
+      { k: "What it is good for", v: ["Anything you want to supervise closely", "Work you can describe fully in advance and read afterwards"] },
+    ]}
+  />
+</Exhibit>
+
+That fourth row is the one that changed how it feels to use. Each job keeps its own conversation, so when I read the result and ask for a change, the agent that did the work wakes back up in the same copy of the project. I can write "the third section is too long, cut it" and get a sensible answer, because the thing I am talking to is the thing that wrote the third section. It stops feeling like re-explaining yourself to a stranger and starts feeling like replying to a colleague.
+
+## Idea 2: nothing inside a conversation can start a conversation
+
+My first idea was a **hook**, and it is worth saying why that was wrong, because the mistake is the shape of the whole problem.
+
+Hooks are genuinely useful. They run at fixed moments inside a session — before a tool is used, after a file is edited, when a session starts — and because they are scripts rather than polite requests, the AI cannot talk them out of doing their job. They are the part of the setup I trust most.
+
+But a hook only fires *inside a session that is already running*. There is no hook for "a job appeared and nobody is here". **Nothing inside the AI can wake the AI up.** The moment you want work to begin without a person starting it, you need something living outside the conversation whose job is to start one — a dispatcher. That is the single idea the rest of the system is built around, and it is why a one-line answer did not exist.
+
+So: a shared file that holds the board, the plug-in that lets agents read and write to it, and a dispatcher that stays awake and starts one agent per job. The only hook that survived does something much smaller and quite pleasant: when *I* open a project myself, it drops that project's board into the conversation so the assistant can see what is waiting.
+
+## Idea 3: two agents can never grab the same job
+
+Two problems appear the moment more than one agent can be working, and both sound hard and turn out to have boring, solid answers.
+
+**Two agents taking the same job.** The board hands a job over with a single instruction that can only succeed once: change this job from *open* to *taken*, but only if it is still open. If that instruction changes nothing, somebody else got there first and the agent moves on. No negotiation, no queue to manage — the rule sits inside the instruction itself, so it cannot be forgotten or lost in a race.
+
+**Two agents editing the same files.** Each job gets its own complete copy of the project folder, on its own named branch — a **worktree**. Nobody is typing into anybody else's files, because nobody is in the same folder. What used to be a timing problem becomes an ordinary "two people changed different things, now combine them" problem, which software teams solved long ago.
+
+<Exhibit
+  n={2}
+  title="One agent owns a job, in its own copy of the project, and nothing is saved for good without you"
+  sub="What happens after you post a job"
+  note="The lifecycle as the author built it, simplified. Two of the steps send a job backwards: asking for changes, and answering a question, both reopen it for the same agent."
+>
+  <Flow steps={[
+    { title: "You post the job", text: "Written down once, on the project’s board. Then you go and do something else." },
+    { title: "One agent takes it", text: "The handover can only succeed once, so two agents can never end up on the same job.", hl: true },
+    { title: "It gets its own copy", text: "A separate copy of the project folder on its own branch. No agent is editing another agent’s files." },
+    { title: "It says what it plans to do", text: "A one-line plan on the job’s thread is the first thing it is required to post." },
+    { title: "It reports back — or stops and asks", text: "Either a summary of what changed and how to check it, or a specific question, rather than a guess." },
+    { title: "You reply, or close it", text: "Nothing is saved into the project for good. Accepting the work is still a decision you make." },
+  ]} />
+</Exhibit>
+
+There is a price for that separate copy, and it bit this very article. A fresh copy of a project does not include the big folders of downloaded extras that a website needs in order to be built and previewed. So the agent writing the long version could not open the site and look at it. It checked its work by reading it against the existing articles instead, which is better than nothing and worse than looking. The same is true of this plain-English version.
+
+## Idea 4: every job has an entrance fee
+
+Here is the part most write-ups of a system like this leave out.
+
+Before an agent reads a single word of your job, it has already been handed a pile of reading: its standing instructions, the house rules for working off the board, and the written-out list of every tool it might use. All of that is paid for at the start of *every* job. So the first thing I put on the board was deliberately tiny — create one file — not to see whether it could, but to measure the fee.
+
+<Exhibit
+  n={3}
+  title="A deliberately trivial job cost about 69 cents and nearly four minutes before any real work existed"
+  sub="The first two jobs on the board: create one file, then change it"
+  source="The author’s own measurements from the first two runs on one machine"
+  note="These are measurements of the overhead, not a benchmark: the task was chosen to be tiny so the fixed cost would dominate. Two runs of one trivial task is not an evaluation, and the author has not yet confirmed these figures — see the note below."
+>
+  <Stats items={[
+    { value: "$0.69", label: "first job: about four minutes, to create one file", source: "RUN 1 · AUTHOR’S MEASUREMENT" },
+    { value: "$0.47", label: "second job: the same conversation woken up to make a change", source: "RUN 2 · AUTHOR’S MEASUREMENT" },
+    { value: "$1.16", label: "total, for one file and one revision of it", source: "AUTHOR’S CALCULATION" },
+  ]} />
+</Exhibit>
+
+Both jobs did the right thing. As a test of whether the machinery works, it passed twice. But sixty-nine cents to create one file is not a bargain; it is the price of admission.
+
+What follows from that is the genuinely counter-intuitive bit. Because the fee is charged per *job*, five one-line chores are five entrance fees, and putting them in one job pays it once. Everything people teach you about good ticket-writing says keep each one small and single-purpose. With agents, small jobs have a cost that small human tasks do not. The other two savings — handing the agent a shorter list of tools, and not using the most powerful model for a job that moves one setting — are real but smaller. Choosing which work is worth posting at all moves the number far more.
+
+<Note kind="warn" review>
+These figures come from two runs of one tiny task on one machine, recorded by my own dispatcher, and the long version of this article is still waiting on my check of them. Treat the direction as the point and the exact numbers as provisional. The second run also changed two things at once (a different model and a shorter tool list), so it cannot be read as a clean before-and-after.
+</Note>
+
+## The part that deserves more worry than the money
+
+Everyone asks which AI model does the work. That is not the interesting choice. The interesting choice is how much an unwatched agent is allowed to do, and that is a setting — the **permission mode** — not a matter of asking nicely.
+
+The safe-sounding option lets the agent edit files but not run any commands on the machine. It really is safer, and it has a catch: an agent that cannot run commands cannot test its own work. You have not removed the checking; you have moved it onto yourself. That is a fine trade for writing prose and a bad one for rearranging code that other code depends on. The most permissive setting — do anything, ask nothing — belongs only in projects where you genuinely would not mind.
+
+None of this is a safety guarantee. It is an argument about how much damage is in reach: a separate copy of the project, nothing saved for good without me, and the whole thing running on my own machine where no stranger can reach it. Exactly how these settings behave is one of the things I have flagged in the long version for my own checking, so read the above as the shape of the dial rather than a specification.
+
+## If you remember one thing
+
+A hook lets you control an agent that is already running. A dispatcher lets work start without you. That distinction — not the model, not the wording of your request — is the whole system.
+
+<Note kind="insight">
+If you want agents that pull work rather than agents you push, the question stops being "how do I ask for this well" and becomes "what has to exist so the asking can happen while I am asleep". The answer turned out to be plumbing: a shared board, a handover that can only succeed once, a copy of the project each, and something awake to press start.
+</Note>
