@@ -56,7 +56,9 @@ const cards = ROLES.filter((r) => r.lane !== 'education');
             <g class:list={['swim__ms', `swim__ms--${m.kind}`]}>
               <path d={`M${x(m.at)} ${top} l5 5 l-5 5 l-5 -5z`} />
               <line x1={x(m.at)} x2={x(m.at)} y1={top + 10} y2={AXIS_Y - 2} />
-              <text x={x(m.at) + 9} y={top + 9}>{m.label}</text>
+              {'side' in m && m.side === 'left'
+                ? <text x={x(m.at) - 9} y={top + 9} text-anchor="end">{m.label}</text>
+                : <text x={x(m.at) + 9} y={top + 9}>{m.label}</text>}
             </g>
           );
         })}

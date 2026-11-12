@@ -12,7 +12,11 @@ import { HACKATHONS, PUBLICATIONS, SPEAKING } from '../data/recognition';
     <ol class="podium">
       {HACKATHONS.map((h) => (
         <li class:list={['pod panel', { 'pod--gold': h.place === '1st' }]} data-reveal>
-          <span class="pod__place">{h.place.replace(/\D/g, '')}<sup>{h.place.replace(/\d/g, '')}</sup></span>
+          {/^\d/.test(h.place) ? (
+            <span class="pod__place">{h.place.replace(/\D/g, '')}<sup>{h.place.replace(/\d/g, '')}</sup></span>
+          ) : (
+            <span class="pod__place"><span class="pod__pre">{h.place.replace(/\d/g, '').trim()}</span>{h.place.replace(/\D/g, '')}</span>
+          )}
           <span class="pod__badge mono">{h.badge}</span>
           <h3 class="pod__name">{h.name}</h3>
           <p class="pod__what">{h.what}</p>
@@ -59,7 +63,9 @@ import { HACKATHONS, PUBLICATIONS, SPEAKING } from '../data/recognition';
 </section>
 
 <style>
-  .podium { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .podium { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+  /* Non-ordinal placings ("Top 50"): the word sits small beside the number, like the ordinal suffix. */
+  .pod__pre { font-size: 0.32em; font-weight: inherit; vertical-align: top; position: relative; top: 0.3em; margin-right: 6px; letter-spacing: 0.02em; -webkit-text-stroke: 0; color: var(--muted); }
   .pod { padding: 26px 24px 24px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
   .pod__place {
     font-family: var(--font-display);
@@ -100,6 +106,7 @@ import { HACKATHONS, PUBLICATIONS, SPEAKING } from '../data/recognition';
 
   @media (max-width: 1080px) {
     .podium { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pod:last-child:nth-child(odd) { grid-column: 1 / -1; }
     .recog__split { grid-template-columns: 1fr; }
   }
   @media (max-width: 560px) {
