@@ -2,12 +2,12 @@
 /**
  * Studio — Fantasy Jam (fantasyjam.io) and its first game, InventoryDoku.
  * Facts come from the InventoryDoku repo README, its Play store listing and fantasyjam.io.
- * When the game leaves closed beta, swap BETA_URL for the Play Store link and update `status`.
+ * The game left closed beta in November 2026 and is public on Google Play (Android only).
  */
 const STUDIO_URL = 'https://fantasyjam.io';
-const BETA_URL = 'https://fantasyjam.io/inventorydoku/test';
+const PLAY_URL = 'https://play.google.com/store/apps/details?id=io.fantasyjam.inventorydoku';
 const TRAILER_ID = '6tXnxw591IM';
-const status = 'Closed beta · Google Play';
+const status = 'Out now · Google Play';
 
 const shots = [
   { file: 'rack', alt: 'A 6×6 rack mid-solve, with rule chips such as “Per shelf & bay” and “Can’t touch” above the board.', cap: 'Every item has one right place' },
@@ -22,7 +22,7 @@ const features = [
   ['60 campaign levels', 'each teaching at most one new rule, followed by practice racks before the next'],
   ['Night Shift', 'endless generated racks in L, T and U shapes, a daily delivery and shareable stage codes'],
   ['Hints that teach', 'a question first, then the reasoning step by step, with the pattern named'],
-  ['Free in beta', 'no ads and nothing to buy while it’s in testing'],
+  ['Free to play', 'out now for Android phones and tablets on Google Play'],
 ];
 
 const build = [
@@ -58,7 +58,7 @@ const stack = ['Expo SDK 57', 'React Native', 'TypeScript', 'zustand', 'Vercel F
       <h2 id="studio-title">After hours, <em>I make puzzle games.</em></h2>
       <p>
         <a class="studio__link" href={STUDIO_URL} target="_blank" rel="noopener">Fantasy Jam</a> is my indie game studio. Its first
-        game, InventoryDoku, is in closed beta on Google Play, and I’m looking for Android testers.
+        game, InventoryDoku, is out now for Android on the Google Play Store.
       </p>
     </header>
 
@@ -80,10 +80,10 @@ const stack = ['Expo SDK 57', 'React Native', 'TypeScript', 'zustand', 'Vercel F
           {features.map(([h, d]) => <li><b>{h}:</b> {d}</li>)}
         </ul>
         <div class="game__cta">
-          <a class="btn btn--amber" href={BETA_URL} target="_blank" rel="noopener">Join the closed beta <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="btn btn--amber" href={PLAY_URL} target="_blank" rel="noopener">Get it on Google Play <span class="arrow" aria-hidden="true">↗</span></a>
           <a class="btn" href={STUDIO_URL} target="_blank" rel="noopener">fantasyjam.io <span class="arrow" aria-hidden="true">↗</span></a>
         </div>
-        <p class="game__fine mono">Android · free · access code emailed when a place opens</p>
+        <p class="game__fine mono">Android · free to play · no access code needed</p>
       </div>
 
       <figure class="trailer">
