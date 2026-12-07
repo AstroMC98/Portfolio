@@ -1,9 +1,9 @@
 export const HACKATHONS = [
   { place: '1st', name: 'ICSC Hack-A-Street', year: 2025, scope: 'National', field: '13 teams', what: 'Gravity model for retail site selection', badge: 'Champion' },
   { place: '1st', name: 'DOH-DAP Hack4Health', year: 2024, scope: 'National', field: '100+ teams', what: 'Fraud-detection platform for unified health data', badge: 'Champion' },
+  { place: 'Top 50', name: 'Google Cloud AI Builder Cup', year: 2026, scope: 'JAPAC', field: '25,000+ teams', what: 'Special award at the Singapore grand finals for Impromptu, live AI-hosted podcasts', badge: 'Best Use of Gemini', award: true },
   { place: '2nd', name: 'UN Big Data Hackathon — Youth', year: 2022, scope: 'International', field: '123 teams', what: 'Best Youth Team, Asia', badge: 'Intl. finalist' },
   { place: '3rd', name: 'USHER Hackathon', year: 2022, scope: 'National', field: '', what: 'ML pipeline for building-damage early warning', badge: '3rd place' },
-  { place: 'Top 50', name: 'Google Cloud AI Builder Cup', year: 2026, scope: 'JAPAC', field: '21 countries', what: 'Impromptu: live AI-hosted podcasts that listeners can call into', badge: 'Grand finalist' },
 ];
 
 export const PUBLICATIONS = [

@@ -142,5 +142,5 @@ export const MILESTONES = [
   { at: 2024.8, label: 'Hack4Health · 1st', kind: 'award' },
   { at: 2025.5, label: 'Hack-A-Street · 1st', kind: 'award' },
   // side: 'left' puts the label before the marker so it doesn't run off the chart's right edge.
-  { at: 2026.85, label: 'AI Builder Cup · Top 50', kind: 'award', side: 'left' },
+  { at: 2026.92, label: 'JAPAC · Best Use of Gemini', kind: 'award', side: 'left' },
 ] as const;

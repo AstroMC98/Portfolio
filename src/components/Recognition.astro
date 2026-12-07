@@ -11,7 +11,7 @@ import { HACKATHONS, PUBLICATIONS, SPEAKING } from '../data/recognition';
 
     <ol class="podium">
       {HACKATHONS.map((h) => (
-        <li class:list={['pod panel', { 'pod--gold': h.place === '1st' }]} data-reveal>
+        <li class:list={['pod panel', { 'pod--gold': h.place === '1st', 'pod--award': h.award }]} data-reveal>
           {/^\d/.test(h.place) ? (
             <span class="pod__place">{h.place.replace(/\D/g, '')}<sup>{h.place.replace(/\d/g, '')}</sup></span>
           ) : (
@@ -81,6 +81,11 @@ import { HACKATHONS, PUBLICATIONS, SPEAKING } from '../data/recognition';
   .pod--gold { border-color: rgb(255 181 71 / 0.3); background: radial-gradient(320px 200px at 0% 0%, rgb(255 181 71 / 0.09), transparent 70%), var(--ink-2); }
   .pod--gold .pod__place { color: var(--amber); -webkit-text-stroke: 0; text-shadow: 0 0 40px rgb(255 181 71 / 0.3); }
   .pod--gold .pod__place sup { color: var(--amber); }
+  /* Special awards (Best Use of Gemini): signal green, so they read as a win without copying the champions' gold. */
+  .pod--award { border-color: rgb(61 245 167 / 0.32); background: radial-gradient(320px 200px at 0% 0%, rgb(61 245 167 / 0.08), transparent 70%), var(--ink-2); }
+  .pod--award .pod__place { -webkit-text-stroke-color: rgb(61 245 167 / 0.55); text-shadow: 0 0 40px rgb(61 245 167 / 0.18); }
+  .pod--award .pod__pre { color: var(--signal); }
+  .pod--award .pod__badge { color: var(--signal); }
   .pod__badge { margin-top: 8px; font-size: 10.5px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
   .pod--gold .pod__badge { color: var(--amber); }
   .pod__name { font-weight: 600; font-size: 1.1rem; line-height: 1.25; }
