@@ -5,13 +5,40 @@ import { ROLES, LANES, MILESTONES, NOW, TIMELINE_START, TIMELINE_END } from '../
 const W = 1200;
 const X0 = 150;
 const X1 = 1180;
-const AXIS_Y = 84;
-const LANE_H = 58;
 const yearW = (X1 - X0) / (TIMELINE_END - TIMELINE_START);
 const x = (t: number) => X0 + (t - TIMELINE_START) * yearW;
+
+// Milestone labels: pack each into the first row where it fits, so labels never collide.
+// The mono label font is ~6.4 user units per character at 10.5px.
+const MS_TOP = 10;
+const MS_ROW = 22;
+const charW = 6.4;
+type Placed = { at: number; label: string; kind: string; row: number; left: boolean };
+const rowsEnd: number[] = [];
+const placed: Placed[] = [...MILESTONES]
+  .sort((a, b) => a.at - b.at)
+  .map((m) => {
+    const w = m.label.length * charW;
+    const left = x(m.at) + 9 + w > W - 6; // near the right edge: label sits before the marker
+    const from = left ? x(m.at) - 9 - w : x(m.at) - 6;
+    const to = left ? x(m.at) + 6 : x(m.at) + 9 + w;
+    let row = rowsEnd.findIndex((end) => from > end + 14);
+    if (row === -1) row = rowsEnd.length;
+    rowsEnd[row] = to;
+    return { ...m, row, left };
+  });
+const AXIS_Y = MS_TOP + rowsEnd.length * MS_ROW + 34;
+const LANE_H = 58;
 const laneY = (i: number) => AXIS_Y + 26 + i * LANE_H;
-const H = laneY(LANES.length) + 8;
+const LANES_END = laneY(LANES.length) - 4;
+const LEGEND_Y = LANES_END + 24;
+const H = LEGEND_Y + 10;
 const years = Array.from({ length: TIMELINE_END - TIMELINE_START + 1 }, (_, i) => TIMELINE_START + i);
+const LEGEND = [
+  { kind: 'award', label: 'Hackathon placing' },
+  { kind: 'special', label: 'Special award' },
+  { kind: 'paper', label: 'Publication' },
+];
 
 const SHORT: Record<string, string> = {
   ias: 'Intelligent AI Solutions · Lead AI Eng.',
@@ -50,15 +77,13 @@ const cards = ROLES.filter((r) => r.lane !== 'education');
           </g>
         ))}
 
-        {MILESTONES.map((m, i) => {
-          const top = 12 + (i % 2) * 22; // stagger labels on two rows
+        {placed.map((m) => {
+          const top = MS_TOP + m.row * MS_ROW;
           return (
             <g class:list={['swim__ms', `swim__ms--${m.kind}`]}>
               <path d={`M${x(m.at)} ${top} l5 5 l-5 5 l-5 -5z`} />
               <line x1={x(m.at)} x2={x(m.at)} y1={top + 10} y2={AXIS_Y - 2} />
-              {'side' in m && m.side === 'left'
-                ? <text x={x(m.at) - 9} y={top + 9} text-anchor="end">{m.label}</text>
-                : <text x={x(m.at) + 9} y={top + 9}>{m.label}</text>}
+              <text x={m.left ? x(m.at) - 9 : x(m.at) + 9} y={top + 9} text-anchor={m.left ? 'end' : 'start'}>{m.label}</text>
             </g>
           );
         })}
@@ -70,21 +95,36 @@ const cards = ROLES.filter((r) => r.lane !== 'education');
           </g>
         ))}
 
+        {/* Milestone stems continue faintly through the lanes, so each award lines up with what I was doing then. */}
+        {placed.map((m) => (
+          <line class:list={['swim__trace', `swim__trace--${m.kind}`]} x1={x(m.at)} x2={x(m.at)} y1={AXIS_Y + 22} y2={LANES_END} />
+        ))}
+
         {ROLES.map((r) => {
           const li = LANES.findIndex((l) => l.id === r.lane);
           const x1 = x(r.start);
           const x2 = x(r.end ?? NOW);
           return (
             <g class:list={['swim__bar', { 'swim__bar--now': !r.end, 'swim__bar--edu': r.lane === 'education' }]}>
+              <title>{`${r.title} · ${r.org} · ${r.dates}`}</title>
               <rect x={x1} y={laneY(li) + 2} width={x2 - x1} height={LANE_H - 20} rx="6" fill={!r.end ? 'url(#ongoing)' : undefined} />
               <text x={x1 + 10} y={laneY(li) + 25}>{SHORT[r.id]}</text>
             </g>
           );
         })}
 
+        <g class="swim__legend">
+          {LEGEND.map((l, i) => (
+            <g class:list={['swim__ms', `swim__ms--${l.kind}`]}>
+              <path d={`M${16 + i * 150} ${LEGEND_Y - 9} l5 5 l-5 5 l-5 -5z`} />
+              <text x={26 + i * 150} y={LEGEND_Y}>{l.label}</text>
+            </g>
+          ))}
+        </g>
+
         <g class="swim__now">
-          <line x1={x(NOW)} x2={x(NOW)} y1={AXIS_Y - 4} y2={H - 4} />
-          <text x={x(NOW) - 6} y={H - 12} text-anchor="end">NOW</text>
+          <line x1={x(NOW)} x2={x(NOW)} y1={AXIS_Y - 4} y2={LANES_END + 6} />
+          <text x={x(NOW) - 6} y={LEGEND_Y} text-anchor="end">NOW</text>
         </g>
       </svg>
     </div>
@@ -135,6 +175,16 @@ const cards = ROLES.filter((r) => r.lane !== 'education');
   .swim__bar--edu rect { fill: transparent; stroke: var(--muted); stroke-dasharray: 4 4; }
   .swim__ms path { fill: var(--amber); }
   .swim__ms--paper path { fill: var(--text-2); }
+  .swim__ms--special path { fill: var(--signal); filter: drop-shadow(0 0 6px rgb(61 245 167 / 0.6)); }
+  .swim__ms--special text { fill: var(--signal); }
+  .swim__trace { stroke: rgb(255 181 71 / 0.28); stroke-dasharray: 1 3; }
+  .swim__trace--special { stroke: rgb(61 245 167 / 0.45); }
+  .swim__trace--paper { stroke: rgb(255 255 255 / 0.16); }
+  .swim__legend text { fill: var(--muted); font-size: 10.5px; letter-spacing: 0.04em; }
+  .swim__bar { cursor: default; }
+  .swim__bar rect { transition: filter 0.2s; }
+  .swim__bar:hover rect { filter: brightness(1.25); }
+  .swim__bar--now:hover rect { filter: drop-shadow(0 0 14px rgb(61 245 167 / 0.5)) brightness(1.08); }
   .swim__ms line { stroke: var(--line-2); }
   .swim__ms text { fill: var(--text-2); font-size: 10.5px; }
   .swim__now line { stroke: var(--signal); stroke-width: 1.5; }

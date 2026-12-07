@@ -15,9 +15,11 @@ export interface Role {
   forYou: string;
 }
 
-export const NOW = 2026.8;
+// Set at build time, so the NOW marker moves with every deploy instead of going stale.
+const built = new Date();
+export const NOW = built.getFullYear() + (built.getMonth() + built.getDate() / 31) / 12;
 export const TIMELINE_START = 2020;
-export const TIMELINE_END = 2027;
+export const TIMELINE_END = Math.floor(NOW) + 1;
 
 export const LANES: { id: Lane; label: string }[] = [
   { id: 'industry', label: 'Industry' },
@@ -141,6 +143,5 @@ export const MILESTONES = [
   { at: 2022.9, label: 'USHER Hackathon · 3rd', kind: 'award' },
   { at: 2024.8, label: 'Hack4Health · 1st', kind: 'award' },
   { at: 2025.5, label: 'Hack-A-Street · 1st', kind: 'award' },
-  // side: 'left' puts the label before the marker so it doesn't run off the chart's right edge.
-  { at: 2026.92, label: 'JAPAC · Best Use of Gemini', kind: 'award', side: 'left' },
+  { at: 2026.92, label: 'AI Builder Cup · Best Use of Gemini', kind: 'special' },
 ] as const;
